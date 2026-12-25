@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>اختبار الفويس</title>
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#f7efe2;color:#1f1e1d;padding:16px}
+  main{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+  input,button{font:inherit;min-height:46px;border-radius:10px;border:1px solid #9a8b6a;padding:0 12px;box-sizing:border-box}
+  input{width:100%;background:#fff}
+  button{background:#8e1414;color:#fff;border:0;font-weight:700}
+  .card{background:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+  #status{font-weight:700;min-height:24px}
+  audio{width:100%}
+</style>
+</head>
+<body>
+<main>
+  <h1>اختبار فويس التسليم</h1>
+  <p>للتجربة فقط: لا تسجل أي بيانات مرضى حقيقيين.</p>
+  <div class="card">
+    <label>رابط Apps Script (ينتهي بـ /exec)<input id="url" dir="ltr"></label>
+    <label>كلمة السر<input id="key" type="password" dir="ltr"></label>
+    <button type="button" id="show">إظهار كلمة السر</button>
+  </div>
+  <div class="card">
+    <button type="button" id="rec">بدء التسجيل</button>
+    <div id="timer" dir="ltr">00:00</div>
+    <label>أو ارفع تسجيل من الموبايل<input id="file" type="file" accept="audio/*"></label>
+  </div>
+  <div id="status" role="status"></div>
+  <button type="button" id="retry" hidden>إعادة محاولة الرفع</button>
+  <a id="local" hidden>حفظ نسخة على الجهاز</a>
+  <div class="card">
+    <button type="button" id="refresh">عرض التسجيلات المرفوعة</button>
+    <div id="list"></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const MAX_SECONDS = 15 * 60;
+let recorder, chunks = [], seconds = 0, tick, pending, wake;
+
+$('url').value = localStorage.getItem('url') || '';
+$('show').onclick = () => {
+  const hidden = $('key').type === 'password';
+  $('key').type = hidden ? 'text' : 'password';
+  $('show').textContent = hidden ? 'إخفاء كلمة السر' : 'إظهار كلمة السر';
+};
+const say = t => $('status').textContent = t;
+
+async function api(body) {
+  const url = $('url').value.trim();
+  if (!url.startsWith('https://script.google.com/') || !url.endsWith('/exec')) throw new Error('اكتب رابط Apps Script الصحيح');
+  localStorage.setItem('url', url);
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...body, key: $('key').value }) });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+const toBase64 = blob => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.split(',')[1]);
+  r.onerror = no;
+  r.readAsDataURL(blob);
+});
+
+async function upload() {
+  const { blob, name } = pending;
+  $('retry').hidden = true;
+  try {
+    say('جاري الرفع... (' + (blob.size / 1048576).toFixed(1) + ' ميجا) لا تقفل الصفحة');
+    const started = Date.now();
+    await api({ action: 'upload', name, type: blob.type.split(';')[0] || 'audio/mp4', data: await toBase64(blob) });
+    say('تم الرفع في ' + Math.round((Date.now() - started) / 1000) + ' ثانية ✓');
+  } catch (e) {
+    say('فشل الرفع: ' + e.message);
+    $('retry').hidden = false;
+  }
+}
+
+function keep(blob, name) {
+  pending = { blob, name };
+  $('local').href = URL.createObjectURL(blob);
+  $('local').download = name;
+  $('local').hidden = false;
+  upload();
+}
+
+$('rec').onclick = async () => {
+  if (recorder && recorder.state === 'recording') return recorder.stop();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const type = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    recorder = new MediaRecorder(stream, { ...(type && { mimeType: type }), audioBitsPerSecond: 32000 });
+    chunks = []; seconds = 0; $('timer').textContent = '00:00';
+    recorder.ondataavailable = e => chunks.push(e.data);
+    recorder.onstop = () => {
+      clearInterval(tick);
+      stream.getTracks().forEach(t => t.stop());
+      if (wake) wake.release().catch(() => {});
+      $('rec').textContent = 'بدء التسجيل';
+      const mime = recorder.mimeType || type || 'audio/mp4';
+      const ext = mime.includes('webm') ? 'webm' : 'm4a';
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      keep(new Blob(chunks, { type: mime }), 'voice-' + stamp + '.' + ext);
+    };
+    recorder.start(1000);
+    if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen').catch(() => null);
+    $('rec').textContent = 'إيقاف ورفع';
+    say('جاري التسجيل... خلي الشاشة مفتوحة');
+    tick = setInterval(() => {
+      seconds++;
+      $('timer').textContent = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+      if (seconds >= MAX_SECONDS) recorder.stop();
+    }, 1000);
+  } catch (e) {
+    say('تعذر تشغيل الميكروفون: ' + e.message);
+  }
+};
+
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  if (f.size > 30 * 1048576) return say('الملف أكبر من 30 ميجا');
+  keep(f, f.name);
+};
+$('retry').onclick = upload;
+
+$('refresh').onclick = async () => {
+  try {
+    say('جاري التحميل...');
+    const { files } = await api({ action: 'list' });
+    $('list').textContent = '';
+    for (const f of files) {
+      const row = document.createElement('div');
+      row.className = 'card';
+      const title = document.createElement('div');
+      title.dir = 'ltr';
+      title.textContent = f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)';
+      const btn = document.createElement('button');
+      btn.textContent = 'تشغيل / تحميل';
+      btn.onclick = async () => {
+        try {
+          say('جاري جلب التسجيل...');
+          const r = await api({ action: 'get', id: f.id });
+          const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
+          const href = URL.createObjectURL(new Blob([bytes], { type: r.type }));
+          const player = document.createElement('audio');
+          player.controls = true; player.src = href;
+          const link = document.createElement('a');
+          link.href = href; link.download = r.name; link.textContent = 'تحميل الملف';
+          btn.replaceWith(player, link);
+          say('اضغط تشغيل');
+        } catch (e) { say('خطأ: ' + e.message); }
+      };
+      row.append(title, btn);
+      $('list').append(row);
+    }
+    say(files.length ? '' : 'لا توجد تسجيلات');
+  } catch (e) { say('خطأ: ' + e.message); }
+};
+</script>
+</body>
+</html>
